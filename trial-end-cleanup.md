@@ -6,6 +6,9 @@ Teardown of everything the Hadoop-to-Lakehouse project creates.
 - **Rebuilt on 2026-10-21** with mock data for four batch days (2026-10-14 to 2026-10-17), so the dashboards
   have data again. BigQuery (section 1) was not rebuilt. The ids below are the rebuilt ones, and the
   boxes are open again.
+- **Second teardown, finished 2026-11-11:** sections 2–5 are done and their checks passed. Sections 3 and 4
+  (buckets and the `airflow-lakehouse` SA), the bundle destroy and the PAT were already gone when it started.
+  Sections 6 and 7 were left on purpose: neither costs money.
 
 The GCP project `moukda-lakehouse` itself is kept (see *Keep*).
 
@@ -36,12 +39,12 @@ Check: `bq ls --project_id=moukda-lakehouse` lists no datasets.
 
 ## 2. Databricks
 
-- [ ] Destroy the bundle: the job `[dev <your-user>] legacy_medallion` (id `573868867052952`), the AI/BI
+- [x] Destroy the bundle: the job `[dev <your-user>] legacy_medallion` (id `573868867052952`), the AI/BI
       dashboard `[dev <your-user>] Legacy lakehouse overview` (id `01f1ccf91dba1a04aadf207a510d5bc1`) and the
       workspace files under `/Workspace/Users/<your-user>/.bundle/hadoop_to_lakehouse/dev`
-- [ ] Drop the catalog `legacy_migration_cat` and everything in it (bronze, silver and gold schemas and tables)
-- [ ] Drop the external locations `landing_zone` and `lakehouse_zone`
-- [ ] Drop the storage credential `lakehouse_gcs_cred` (GCP SA `db-uc-credential-06glole4ek-2o@uc-asias1.iam.gserviceaccount.com`)
+- [x] Drop the catalog `legacy_migration_cat` and everything in it (bronze, silver and gold schemas and tables)
+- [x] Drop the external locations `landing_zone` and `lakehouse_zone`
+- [x] Drop the storage credential `lakehouse_gcs_cred` (GCP SA `db-uc-credential-06glole4ek-2o@uc-asias1.iam.gserviceaccount.com`)
 
 ```bash
 cd databricks && env -u DATABRICKS_HOST -u DATABRICKS_TOKEN databricks bundle destroy -t dev --profile databricksgcp
@@ -68,8 +71,8 @@ widget failing) until Trash empties it after 30 days. Delete it from Trash to re
 
 ## 3. Google Cloud Storage
 
-- [ ] Delete `gs://moukda-lakehouse-landing` (landing CSVs)
-- [ ] Delete `gs://moukda-lakehouse-uc` (managed tables, Gold Delta files, Auto Loader schemas and checkpoints)
+- [x] Delete `gs://moukda-lakehouse-landing` (landing CSVs)
+- [x] Delete `gs://moukda-lakehouse-uc` (managed tables, Gold Delta files, Auto Loader schemas and checkpoints)
 
 ```bash
 gcloud storage rm -r gs://moukda-lakehouse-landing gs://moukda-lakehouse-uc
@@ -82,9 +85,9 @@ Check: `gcloud storage buckets list --project=moukda-lakehouse` lists nothing.
 
 ## 4. Service account and key
 
-- [ ] Delete the service account `airflow-lakehouse@moukda-lakehouse.iam.gserviceaccount.com`. This also deletes
+- [x] Delete the service account `airflow-lakehouse@moukda-lakehouse.iam.gserviceaccount.com`. This also deletes
       its JSON key, id `f30563e8c07ef1bcb05008f9b56d847c0a9db654`.
-- [ ] Delete the local key file `config/gcp-service-account.json`
+- [x] Delete the local key file `config/gcp-service-account.json`
 
 ```bash
 gcloud iam service-accounts delete airflow-lakehouse@moukda-lakehouse.iam.gserviceaccount.com --project=moukda-lakehouse --quiet
@@ -95,9 +98,9 @@ Check: `gcloud iam service-accounts list --project=moukda-lakehouse` shows only 
 
 ## 5. Databricks access token
 
-- [ ] Revoke the PAT that Airflow uses from `.env` (comment `moukda-lakehouse`, created 2026-10-21 09:40
+- [x] Revoke the PAT that Airflow uses from `.env` (comment `moukda-lakehouse`, created 2026-10-21 09:40
       Bangkok time, expires 2026-11-04 09:40) under Settings → Developer → Access tokens
-- [ ] Remove `DATABRICKS_TOKEN` from `.env`, and sign the CLI out with
+- [x] Remove `DATABRICKS_TOKEN` from `.env`, and sign the CLI out with
       `databricks auth logout --profile databricksgcp` (the profile now uses OAuth, not a token)
 
 Do this after section 2, because the bundle destroy and the SQL statements need the token.
