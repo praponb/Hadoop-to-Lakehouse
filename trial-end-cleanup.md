@@ -8,7 +8,8 @@ Teardown of everything the Hadoop-to-Lakehouse project creates.
   boxes are open again.
 - **Second teardown, finished 2026-11-11:** sections 2–5 are done and their checks passed. Sections 3 and 4
   (buckets and the `airflow-lakehouse` SA), the bundle destroy and the PAT were already gone when it started.
-  Sections 6 and 7 were left on purpose: neither costs money.
+  Later that day the stack and its volumes were removed (section 6). The Docker images are kept, and the venv
+  and the generated data were already gone. Section 7 (the Cloudflare page) is left on purpose: it costs nothing.
 
 The GCP project `moukda-lakehouse` itself is kept (see *Keep*).
 
@@ -107,7 +108,7 @@ Do this after section 2, because the bundle destroy and the SQL statements need 
 
 ## 6. Local machine
 
-- [ ] Stop the stack and delete its volumes (HDFS data, Airflow metadata DB, logs)
+- [x] Stop the stack and delete its volumes (HDFS data, Airflow metadata DB, logs)
 - [ ] Optionally remove the custom Airflow image, the Python venv and the generated data
 
 ```bash
