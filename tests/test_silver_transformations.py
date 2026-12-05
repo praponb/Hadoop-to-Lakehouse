@@ -1,4 +1,4 @@
-"""Silver transformation logic on a local SparkSession (no Delta or Databricks needed)."""
+"""Silver transformation logic on a local SparkSession (no BigLake or GCP access needed)."""
 from datetime import date, datetime
 from decimal import Decimal
 

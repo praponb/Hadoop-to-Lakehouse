@@ -231,7 +231,7 @@ td.file { font-family: var(--font-mono); font-size: .78rem; }
   const pct = d3.format('.1%');
   const money = d3.format(',.2f');
   const day = (s) => d3.utcFormat('%b %-d')(new Date(String(s).slice(0, 10) + 'T00:00:00Z'));
-  // Readable names for the rules in databricks/src/silver_transform.py error_reason().
+  // Readable names for the rules in spark/src/silver_transform.py error_reason().
   const REASONS = { missing_order_id: 'Missing order ID', missing_customer_id: 'Missing customer ID',
                     malformed_customer_id: 'Malformed customer ID', invalid_quantity: 'Quantity not a number',
                     non_positive_quantity: 'Quantity zero or less', invalid_unit_price: 'Price not a number',
@@ -351,8 +351,11 @@ td.file { font-family: var(--font-mono); font-size: .78rem; }
     const files = d.file_copies;
     const sum = (rows, k) => d3.sum(rows, (r) => r[k]);
     const cancelled = sum(d.daily_sales, 'cancelled_orders'), orders = sum(d.daily_sales, 'total_orders');
-    const steps = { verify_hdfs_partition: 'copy', distcp_hdfs_to_gcs: 'copy', run_databricks_bronze: 'bronze',
-                    run_databricks_silver: 'silver', run_databricks_gold: 'gold', audit_row_counts: 'audit' };
+    const steps = { verify_hdfs_partition: 'copy', distcp_hdfs_to_gcs: 'copy',
+                    run_databricks_bronze: 'bronze', run_dataproc_bronze: 'bronze',
+                    run_databricks_silver: 'silver', run_dataproc_silver: 'silver',
+                    run_databricks_gold: 'gold', run_dataproc_gold: 'gold',
+                    audit_row_counts: 'audit' };
     const runs = d3.rollups(d.pipeline_tasks, (ts) => {
       const r = { copy: 0, bronze: 0, silver: 0, gold: 0, audit: 0 };
       for (const t of ts) r[steps[t.task]] += t.minutes;

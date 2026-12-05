@@ -1,12 +1,14 @@
-"""Silver: cleanse, quarantine, deduplicate and MERGE one Bronze batch.
+"""Silver: cleanse, quarantine, deduplicate and MERGE one Bronze Iceberg batch.
 
-The transformation functions only use pyspark.sql, so tests/test_silver_transformations.py
-runs them on a local SparkSession. Only main() touches Delta and Unity Catalog.
+The transformation functions only use pyspark.sql, so
+tests/test_silver_transformations.py runs them on a local SparkSession without
+requiring GCP or BigLake access. Only main() touches the BigLake Iceberg catalog.
 
 Idempotency for a re-run of the same --batch-date:
-  * orders_quarantine: that batch_date's rows are replaced (replaceWhere), not appended.
-  * orders_cleansed: MERGE only updates when source.updated_at > target.updated_at,
-    so replaying a batch that's already applied changes nothing.
+  * orders_quarantine: that batch_date's partition is atomically overwritten,
+    not blindly appended.
+  * orders_cleansed: Iceberg MERGE INTO only updates when
+    source.updated_at > target.updated_at, so replaying a batch changes nothing.
 """
 from __future__ import annotations
 
@@ -15,10 +17,10 @@ import sys
 
 try:
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-except NameError:  # __file__ is undefined in some Databricks launch modes
+except NameError:
     sys.path.insert(0, os.getcwd())
 
-from pyspark.sql import Column, DataFrame, Window
+from pyspark.sql import Column, DataFrame, SparkSession, Window
 from pyspark.sql import functions as F
 
 TIMESTAMP_FORMATS = ("yyyy-MM-dd HH:mm:ss", "yyyy/MM/dd HH:mm:ss")
@@ -138,18 +140,70 @@ def dedupe_latest(df: DataFrame) -> DataFrame:
     return df.withColumn("_rn", F.row_number().over(w)).where("_rn = 1").drop("_rn")
 
 
-def main() -> None:
-    from delta.tables import DeltaTable
+def ensure_silver_tables(spark: SparkSession, silver_table: str, quarantine_table: str) -> None:
+    """Create the Silver Iceberg tables if they do not exist yet."""
+    spark.sql(
+        f"""
+        CREATE TABLE IF NOT EXISTS {silver_table} (
+          order_id        STRING NOT NULL,
+          customer_id     STRING NOT NULL,
+          product_sku     STRING,
+          quantity        INT,
+          unit_price      DECIMAL(10,2),
+          order_status    STRING,
+          order_timestamp TIMESTAMP,
+          updated_at      TIMESTAMP,
+          discount_code   STRING,
+          _batch_date     DATE
+        )
+        USING iceberg
+        TBLPROPERTIES ('format-version' = '2', 'write.merge.mode' = 'merge-on-read')
+        """
+    )
+    spark.sql(
+        f"""
+        CREATE TABLE IF NOT EXISTS {quarantine_table} (
+          order_id        STRING,
+          customer_id     STRING,
+          product_sku     STRING,
+          quantity        STRING,
+          unit_price      STRING,
+          order_status    STRING,
+          order_timestamp STRING,
+          updated_at      STRING,
+          discount_code   STRING,
+          error_reason    STRING,
+          _source_file    STRING,
+          batch_date      DATE
+        )
+        USING iceberg
+        PARTITIONED BY (batch_date)
+        TBLPROPERTIES ('format-version' = '2')
+        """
+    )
 
-    from common.spark_session import get_spark, parse_args, require
+
+def main() -> None:
+    try:
+        from common.spark_session import ensure_namespace, get_spark, parse_args, require, table_ref
+    except ImportError:
+        from spark_session import ensure_namespace, get_spark, parse_args, require, table_ref
 
     args = parse_args()
-    require(args, "batch_date")
-    spark = get_spark("silver_transform")
+    require(args, "batch_date", "project_id", "catalog", "lakehouse_path")
+    spark = get_spark(
+        app_name="silver_transform",
+        project_id=args.project_id,
+        catalog=args.catalog,
+        warehouse=args.lakehouse_path,
+    )
     ds = args.batch_date.isoformat()
-    bronze_table = f"{args.catalog}.bronze.orders_raw"
-    silver_table = f"{args.catalog}.silver.orders_cleansed"
-    quarantine_table = f"{args.catalog}.silver.orders_quarantine"
+    bronze_table = table_ref(args.catalog, args.bronze_namespace, "orders_raw")
+    silver_table = table_ref(args.catalog, args.silver_namespace, "orders_cleansed")
+    quarantine_table = table_ref(args.catalog, args.silver_namespace, "orders_quarantine")
+
+    ensure_namespace(spark, args.catalog, args.silver_namespace)
+    ensure_silver_tables(spark, silver_table, quarantine_table)
 
     bronze = spark.table(bronze_table).where(F.col("batch_date") == F.lit(ds).cast("date"))
     bronze_count = bronze.count()
@@ -157,17 +211,27 @@ def main() -> None:
         raise RuntimeError(f"No rows in {bronze_table} for batch_date={ds}; did the Bronze task run?")
 
     valid, quarantine = cleanse_and_split_df(bronze)
-    latest = dedupe_latest(valid)  # no .cache(): serverless compute doesn't support it
+    latest = dedupe_latest(valid)
 
-    quarantine.write.format("delta").mode("overwrite").option("replaceWhere", f"batch_date = DATE'{ds}'").saveAsTable(quarantine_table)
+    print("Silver cleansed batch schema:")
+    latest.printSchema()
+    print("Silver quarantine batch schema:")
+    quarantine.printSchema()
 
     (
-        DeltaTable.forName(spark, silver_table)
-        .alias("target")
-        .merge(latest.alias("source"), "target.order_id = source.order_id")
-        .whenMatchedUpdateAll(condition="source.updated_at > target.updated_at")
-        .whenNotMatchedInsertAll()
-        .execute()
+        quarantine.writeTo(quarantine_table)
+        .overwrite(F.col("batch_date") == F.lit(ds).cast("date"))
+    )
+
+    latest.createOrReplaceTempView("_silver_staging")
+    spark.sql(
+        f"""
+        MERGE INTO {silver_table} AS target
+        USING _silver_staging AS source
+        ON target.order_id = source.order_id
+        WHEN MATCHED AND source.updated_at > target.updated_at THEN UPDATE SET *
+        WHEN NOT MATCHED THEN INSERT *
+        """
     )
 
     quarantined = spark.table(quarantine_table).where(F.col("batch_date") == F.lit(ds).cast("date")).count()

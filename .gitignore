@@ -14,9 +14,6 @@ spark-warehouse/
 metastore_db/
 derby.log
 
-# Databricks bundle state
-databricks/.databricks/
-
 # Airflow runtime
 airflow/logs/
 

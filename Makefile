@@ -1,5 +1,5 @@
-# Shortcut commands for local verification. Python work runs in a 3.11 venv
-# because PySpark 3.5 does not support newer interpreters.
+# Shortcut commands for local verification and GCP deployment. Python work runs in
+# a 3.11 venv because PySpark 3.5 does not support newer interpreters.
 
 -include .env
 export
@@ -10,13 +10,15 @@ PY         := $(VENV)/bin/python
 AIRFLOW_VERSION := 2.10.2
 CONSTRAINTS_URL := https://raw.githubusercontent.com/apache/airflow/constraints-$(AIRFLOW_VERSION)/constraints-3.11.txt
 
-DATABRICKS_PROFILE ?= databricksgcp
+GCP_PROJECT_ID       ?= moukda-lakehouse
+GCP_REGION           ?= asia-southeast1
+GCS_LAKEHOUSE_BUCKET ?= gs://moukda-lakehouse-data
 
 SEED_DIR ?= seed_data
 DATE     ?= 2026-10-14
 ROWS     ?= 10000
 
-.PHONY: help venv test compile config up down logs seed load-hdfs hdfs-ls bundle-validate bundle-deploy clean
+.PHONY: help venv test compile config up down logs seed load-hdfs hdfs-ls spark-upload bq-setup clean
 
 help:
 	@grep -E '^[a-z-]+:' Makefile | cut -d: -f1
@@ -34,8 +36,9 @@ test: venv
 
 compile:
 	python3 -m py_compile hadoop_seed/generate_legacy_data.py airflow/plugins/hdfs_to_gcs_transfer.py \
-		airflow/dags/hadoop_to_lakehouse_dag.py databricks/src/common/spark_session.py \
-		databricks/src/bronze_autoloader.py databricks/src/silver_transform.py databricks/src/gold_aggregations.py
+		airflow/dags/hadoop_to_lakehouse_dag.py spark/src/common/spark_session.py \
+		spark/src/bronze_ingest.py spark/src/silver_transform.py spark/src/gold_aggregations.py \
+		site/snapshot.py
 	bash -n hadoop_seed/load_to_hdfs.sh
 
 config:
@@ -60,14 +63,13 @@ load-hdfs:
 hdfs-ls:
 	curl -s "http://localhost:9870/webhdfs/v1/legacy/erp/orders?op=LISTSTATUS" | python3 -m json.tool
 
-# The CLI authenticates with the profile; drop .env's host/token so they can't clash with it.
-BUNDLE := cd databricks && env -u DATABRICKS_HOST -u DATABRICKS_TOKEN databricks bundle
+# Upload PySpark scripts to the GCS lakehouse bucket for Dataproc Serverless batches.
+spark-upload:
+	gcloud storage rsync -r spark/src "$(GCS_LAKEHOUSE_BUCKET)/spark/src" --project="$(GCP_PROJECT_ID)"
 
-bundle-validate:
-	$(BUNDLE) validate -t dev --profile $(DATABRICKS_PROFILE)
-
-bundle-deploy:
-	$(BUNDLE) deploy -t dev --profile $(DATABRICKS_PROFILE)
+# Create BigQuery datasets and BigLake Iceberg views (run after the first medallion run).
+bq-setup:
+	bq query --use_legacy_sql=false --project_id="$(GCP_PROJECT_ID)" --location="$(GCP_REGION)" < bigquery/create_biglake_tables.sql
 
 clean:
 	rm -rf $(SEED_DIR) spark-warehouse metastore_db derby.log .pytest_cache
