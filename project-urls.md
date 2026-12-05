@@ -7,7 +7,7 @@ Every URL the Hadoop-to-Lakehouse project uses and what each one is for. Checked
 | URL | What it's for | Status |
 |---|---|---|
 | https://lakehouse.praponb.com | The public dashboard walking through the migration step by step using a saved snapshot (`site/public/`), served by static Cloudflare Worker `lakehouse-dashboard` (free plan). | Up (showing the 2026-12-05 4-day GCP-native Dataproc Serverless / BigLake Iceberg snapshot). |
-| https://airflow.praponb.com | External Cloudflare Access route (`praponb.cloudflareaccess.com`, not configured in this repo). | Access login is up; backend is not configured in this repo (local Docker stack is stopped). |
+| https://airflow.praponb.com | Belongs to the separate `OpenClaw-Line` project (demo Airflow on home server via the `dashboard` Cloudflare tunnel), **not** this repo. | Live for `OpenClaw-Line`; do not tear down as part of `Hadoop-to-Lakehouse`. |
 | https://github.com/praponb/Hadoop-to-Lakehouse | The public GitHub repo: code, spec, tests, work log, and cleanup file. | Up (`b_pbv_main` and `gcp-native-lakehouse` hold the GCP-native stack). |
 
 ## Google Cloud console (`moukda-lakehouse`, `asia-southeast1`)
