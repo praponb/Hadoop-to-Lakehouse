@@ -55,6 +55,6 @@ def test_customer_ltv(silver):
 
 
 def test_column_order_matches_table_ddl(silver):
-    # INSERT OVERWRITE ... SELECT * is positional, so the order must match setup_uc.sql.
+    # INSERT OVERWRITE ... SELECT * is positional, so the order must match setup_iceberg.sql.
     assert build_daily_sales_summary(silver).columns == DAILY_SALES_COLUMNS
     assert build_customer_ltv(silver).columns == CUSTOMER_LTV_COLUMNS

@@ -5,7 +5,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 # The project modules are scripts, not packages; make them importable like their runtimes do.
-for path in (ROOT / "hadoop_seed", ROOT / "airflow" / "plugins", ROOT / "databricks" / "src"):
+for path in (ROOT / "hadoop_seed", ROOT / "airflow" / "plugins", ROOT / "spark" / "src"):
     sys.path.insert(0, str(path))
 
 # Spark workers must use the same interpreter as the driver (the 3.11 venv), not the system python3.

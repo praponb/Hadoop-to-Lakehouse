@@ -1,22 +1,21 @@
-"""Daily legacy HDFS -> GCS -> Databricks medallion pipeline.
+"""Daily legacy HDFS -> GCS -> Dataproc Serverless (Iceberg) -> BigQuery pipeline.
 
-verify_hdfs_partition >> distcp_hdfs_to_gcs >> run_databricks_bronze
-    >> run_databricks_silver >> run_databricks_gold >> audit_row_counts
+verify_hdfs_partition >> distcp_hdfs_to_gcs >> run_dataproc_bronze
+    >> run_dataproc_silver >> run_dataproc_gold >> audit_row_counts
 
 Every task is safe to re-run for the same ds: GCS objects are overwritten in
-place, Auto Loader skips files it has already ingested, Silver MERGEs by
-updated_at and replaces that day's quarantine rows, and Gold is rebuilt in full.
+place, Bronze atomically overwrites only that batch_date partition in Iceberg,
+Silver MERGEs by updated_at and overwrites that day's quarantine partition, and
+Gold is rebuilt in full.
 
-The three Databricks steps trigger the deployed Asset Bundle job
-(databricks/databricks.yml, id in DATABRICKS_JOB_ID), one task at a time via
-run-now's `only`. The job owns the compute (serverless, STANDARD performance
-target), the script paths and bronze_ingest's retries, so the DAG and
-`databricks bundle run` share one definition. The audit queries the SQL
-Warehouse named by DATABRICKS_WAREHOUSE_ID.
+The three Spark steps submit Dataproc Serverless (Managed Service for Apache
+Spark) PySpark batches via DataprocCreateBatchOperator, configured against
+Google Cloud's BigLake Iceberg REST Catalog on GCS. The audit task queries the
+resulting Iceberg tables through BigQuery.
 
 Connections come from AIRFLOW_CONN_* environment variables (docker-compose.yml):
-  http_hdfs           WebHDFS on the NameNode
-  databricks_default  workspace host + PAT
+  http_hdfs             WebHDFS on the local Docker NameNode
+  google_cloud_default  GCP project + service account key (airflow-lakehouse)
 """
 from __future__ import annotations
 
@@ -26,18 +25,51 @@ from datetime import datetime, timedelta
 from airflow import DAG
 from airflow.exceptions import AirflowFailException
 from airflow.operators.python import PythonOperator
-from airflow.providers.databricks.operators.databricks import DatabricksRunNowOperator
+from airflow.providers.google.cloud.operators.dataproc import DataprocCreateBatchOperator
 from airflow.providers.http.sensors.http import HttpSensor
 
 HDFS_SOURCE_PATH = os.environ.get("HDFS_SOURCE_PATH", "/legacy/erp/orders")
 NAMENODE_URL = f"http://{os.environ.get('HDFS_NAMENODE_HOST', 'namenode')}:{os.environ.get('HDFS_WEBHDFS_PORT', '9870')}"
-GCP_PROJECT_ID = os.environ.get("GCP_PROJECT_ID")
-LANDING_BUCKET = os.environ.get("GCS_LANDING_BUCKET", "")
-CATALOG = os.environ.get("DATABRICKS_CATALOG", "legacy_migration_cat")
-JOB_ID = os.environ.get("DATABRICKS_JOB_ID", "")
-WAREHOUSE_ID = os.environ.get("DATABRICKS_WAREHOUSE_ID", "")
 
+GCP_PROJECT_ID = os.environ.get("GCP_PROJECT_ID", "moukda-lakehouse")
+GCP_REGION = os.environ.get("GCP_REGION", "asia-southeast1")
+LANDING_BUCKET = os.environ.get("GCS_LANDING_BUCKET", "gs://moukda-lakehouse-landing").rstrip("/")
+LAKEHOUSE_BUCKET = os.environ.get("GCS_LAKEHOUSE_BUCKET", "gs://moukda-lakehouse-data").rstrip("/")
+BIGLAKE_CATALOG = os.environ.get("BIGLAKE_CATALOG", "moukda-lakehouse-data")
+
+BQ_BRONZE_DATASET = os.environ.get("BQ_BRONZE_DATASET", "lakehouse_bronze")
+BQ_SILVER_DATASET = os.environ.get("BQ_SILVER_DATASET", "lakehouse_silver")
+BQ_GOLD_DATASET = os.environ.get("BQ_GOLD_DATASET", "lakehouse_gold")
+
+DATAPROC_RUNTIME_VERSION = os.environ.get("DATAPROC_RUNTIME_VERSION", "2.3")
+DATAPROC_SUBNET = os.environ.get("DATAPROC_SUBNET", "default")
+DATAPROC_SERVICE_ACCOUNT = os.environ.get(
+    "DATAPROC_SERVICE_ACCOUNT", f"airflow-lakehouse@{GCP_PROJECT_ID}.iam.gserviceaccount.com"
+)
+
+BIGLAKE_ICEBERG_REST_URI = "https://biglake.googleapis.com/iceberg/v1/restcatalog"
 PARTITION = "ingest_date={{ ds }}"
+
+
+def _biglake_spark_properties() -> dict[str, str]:
+    prefix = f"spark.sql.catalog.{BIGLAKE_CATALOG}"
+    return {
+        "spark.sql.extensions": "org.apache.iceberg.spark.extensions.IcebergSparkSessionExtensions",
+        prefix: "org.apache.iceberg.spark.SparkCatalog",
+        f"{prefix}.type": "rest",
+        f"{prefix}.uri": BIGLAKE_ICEBERG_REST_URI,
+        f"{prefix}.warehouse": LAKEHOUSE_BUCKET,
+        f"{prefix}.header.x-goog-user-project": GCP_PROJECT_ID,
+        f"{prefix}.rest.auth.type": "org.apache.iceberg.gcp.auth.GoogleAuthManager",
+        f"{prefix}.io-impl": "org.apache.iceberg.gcp.gcs.GCSFileIO",
+    }
+
+
+def _bq_table(dataset: str, table: str) -> str:
+    """Fully qualified BigQuery identifier for a BigLake Iceberg table."""
+    if BIGLAKE_CATALOG:
+        return f"`{GCP_PROJECT_ID}`.`{BIGLAKE_CATALOG}`.{dataset}.{table}"
+    return f"`{GCP_PROJECT_ID}`.{dataset}.{table}"
 
 
 def transfer_partition(ds: str, **_) -> dict:
@@ -52,22 +84,41 @@ def transfer_partition(ds: str, **_) -> dict:
 
 
 def audit_row_counts(ds: str, **_) -> dict:
-    from airflow.providers.databricks.hooks.databricks_sql import DatabricksSqlHook
+    from airflow.providers.google.cloud.hooks.bigquery import BigQueryHook
 
-    if not WAREHOUSE_ID:
-        raise AirflowFailException("DATABRICKS_WAREHOUSE_ID is not set; the audit needs a SQL Warehouse.")
+    if not GCP_PROJECT_ID:
+        raise AirflowFailException("GCP_PROJECT_ID is not set; the audit needs a BigQuery project.")
+
+    bronze_tbl = _bq_table(BQ_BRONZE_DATASET, "orders_raw")
+    silver_tbl = _bq_table(BQ_SILVER_DATASET, "orders_cleansed")
+    quarantine_tbl = _bq_table(BQ_SILVER_DATASET, "orders_quarantine")
+    gold_daily_tbl = _bq_table(BQ_GOLD_DATASET, "daily_sales_summary")
+
     sql = f"""
         SELECT
-          (SELECT count(*) FROM {CATALOG}.bronze.orders_raw         WHERE batch_date  = DATE'{ds}') AS bronze,
-          (SELECT count(*) FROM {CATALOG}.silver.orders_cleansed    WHERE _batch_date = DATE'{ds}') AS silver,
-          (SELECT count(*) FROM {CATALOG}.silver.orders_quarantine  WHERE batch_date  = DATE'{ds}') AS quarantine,
-          (SELECT count(*) - count(DISTINCT order_id) FROM {CATALOG}.silver.orders_cleansed)        AS silver_dup_keys,
-          (SELECT count(*) FROM {CATALOG}.gold.daily_sales_summary)                                  AS gold_daily_rows
+          (SELECT COUNT(*) FROM {bronze_tbl}     WHERE batch_date  = DATE'{ds}') AS bronze,
+          (SELECT COUNT(*) FROM {silver_tbl}     WHERE _batch_date = DATE'{ds}') AS silver,
+          (SELECT COUNT(*) FROM {quarantine_tbl} WHERE batch_date  = DATE'{ds}') AS quarantine,
+          (SELECT COUNT(*) - COUNT(DISTINCT order_id) FROM {silver_tbl})         AS silver_dup_keys,
+          (SELECT COUNT(*) FROM {gold_daily_tbl})                                AS gold_daily_rows
     """
-    bronze, silver, quarantine, dup_keys, gold_rows = DatabricksSqlHook(
-        databricks_conn_id="databricks_default", http_path=f"/sql/1.0/warehouses/{WAREHOUSE_ID}"
-    ).get_first(sql)
-    counts = {"bronze": bronze, "silver": silver, "quarantine": quarantine, "silver_dup_keys": dup_keys, "gold_daily_rows": gold_rows}
+    hook = BigQueryHook(gcp_conn_id="google_cloud_default", location=GCP_REGION, use_legacy_sql=False)
+    client = hook.get_client(project_id=GCP_PROJECT_ID)
+    row = next(iter(client.query(sql, location=GCP_REGION).result()))
+    bronze, silver, quarantine, dup_keys, gold_rows = (
+        row["bronze"],
+        row["silver"],
+        row["quarantine"],
+        row["silver_dup_keys"],
+        row["gold_daily_rows"],
+    )
+    counts = {
+        "bronze": bronze,
+        "silver": silver,
+        "quarantine": quarantine,
+        "silver_dup_keys": dup_keys,
+        "gold_daily_rows": gold_rows,
+    }
     print(f"Audit for {ds}: {counts}")
 
     failures = []
@@ -84,30 +135,67 @@ def audit_row_counts(ds: str, **_) -> dict:
     return counts
 
 
-def databricks_task(task_id: str, job_task_key: str) -> DatabricksRunNowOperator:
-    """Run one task of the bundle job for {{ ds }}.
+def dataproc_spark_task(task_id: str, stage: str, script_name: str) -> DataprocCreateBatchOperator:
+    """Submit one PySpark medallion script to Dataproc Serverless for {{ ds }}."""
+    execution_config: dict[str, str] = {}
+    if DATAPROC_SUBNET:
+        execution_config["subnetwork_uri"] = DATAPROC_SUBNET
+    if DATAPROC_SERVICE_ACCOUNT:
+        execution_config["service_account"] = DATAPROC_SERVICE_ACCOUNT
 
-    Provider 6.9.0 has no arguments for job parameters or `only`, so both go in
-    through `json`, which the operator merges with job_id.
-    """
-    return DatabricksRunNowOperator(
+    batch: dict = {
+        "pyspark_batch": {
+            "main_python_file_uri": f"{LAKEHOUSE_BUCKET}/spark/src/{script_name}",
+            "python_file_uris": [f"{LAKEHOUSE_BUCKET}/spark/src/common/spark_session.py"],
+            "args": [
+                "--batch-date",
+                "{{ ds }}",
+                "--project-id",
+                GCP_PROJECT_ID,
+                "--catalog",
+                BIGLAKE_CATALOG,
+                "--landing-path",
+                LANDING_BUCKET,
+                "--lakehouse-path",
+                LAKEHOUSE_BUCKET,
+                "--bronze-namespace",
+                BQ_BRONZE_DATASET,
+                "--silver-namespace",
+                BQ_SILVER_DATASET,
+                "--gold-namespace",
+                BQ_GOLD_DATASET,
+            ],
+        },
+        "runtime_config": {
+            "version": DATAPROC_RUNTIME_VERSION,
+            "properties": _biglake_spark_properties(),
+        },
+    }
+    if execution_config:
+        batch["environment_config"] = {"execution_config": execution_config}
+
+    # Include timestamp + try_number so re-runs or retries for the same ds never collide with an existing batch_id.
+    batch_id = f"lakehouse-{stage}-{{{{ ds_nodash }}}}-{{{{ macros.datetime.utcnow().strftime('%H%M%S') }}}}-t{{{{ ti.try_number }}}}"
+
+    return DataprocCreateBatchOperator(
         task_id=task_id,
-        databricks_conn_id="databricks_default",
-        job_id=JOB_ID,
-        json={"job_parameters": {"batch_date": "{{ ds }}"}, "only": [job_task_key]},
-        polling_period_seconds=30,
+        project_id=GCP_PROJECT_ID,
+        region=GCP_REGION,
+        batch_id=batch_id,
+        batch=batch,
+        gcp_conn_id="google_cloud_default",
     )
 
 
 with DAG(
-    dag_id="legacy_hadoop_to_databricks_lakehouse",
-    description="Legacy HDFS ERP orders -> GCS -> Databricks Bronze/Silver/Gold -> BigQuery",
+    dag_id="legacy_hadoop_to_gcp_lakehouse",
+    description="Legacy HDFS ERP orders -> GCS -> Dataproc Serverless (Iceberg) -> BigQuery",
     schedule="@daily",
     start_date=datetime(2026, 10, 1),
     catchup=False,
     max_active_runs=1,
     default_args={"owner": "data-platform", "retries": 1, "retry_delay": timedelta(minutes=2)},
-    tags=["hadoop", "databricks", "gcp", "migration"],
+    tags=["hadoop", "dataproc", "iceberg", "bigquery", "gcp", "migration"],
 ) as dag:
     verify_hdfs_partition = HttpSensor(
         task_id="verify_hdfs_partition",
@@ -122,10 +210,10 @@ with DAG(
 
     distcp_hdfs_to_gcs = PythonOperator(task_id="distcp_hdfs_to_gcs", python_callable=transfer_partition)
 
-    run_databricks_bronze = databricks_task("run_databricks_bronze", "bronze_ingest")
-    run_databricks_silver = databricks_task("run_databricks_silver", "silver_upsert")
-    run_databricks_gold = databricks_task("run_databricks_gold", "gold_aggregate")
+    run_dataproc_bronze = dataproc_spark_task("run_dataproc_bronze", "bronze", "bronze_ingest.py")
+    run_dataproc_silver = dataproc_spark_task("run_dataproc_silver", "silver", "silver_transform.py")
+    run_dataproc_gold = dataproc_spark_task("run_dataproc_gold", "gold", "gold_aggregations.py")
 
     audit = PythonOperator(task_id="audit_row_counts", python_callable=audit_row_counts)
 
-    verify_hdfs_partition >> distcp_hdfs_to_gcs >> run_databricks_bronze >> run_databricks_silver >> run_databricks_gold >> audit
+    verify_hdfs_partition >> distcp_hdfs_to_gcs >> run_dataproc_bronze >> run_dataproc_silver >> run_dataproc_gold >> audit

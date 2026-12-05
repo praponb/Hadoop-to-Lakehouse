@@ -1,5 +1,5 @@
 # Local half of the hybrid setup: single-node HDFS (legacy source) + Airflow (LocalExecutor).
-# GCS, Databricks and BigQuery are reached from the Airflow containers over the internet.
+# GCS, Dataproc Serverless, BigLake and BigQuery are reached from the Airflow containers over the internet.
 
 x-airflow-common: &airflow-common
   build:
@@ -19,7 +19,7 @@ x-airflow-common: &airflow-common
     # Container path of the mounted key; set here so a host-side GOOGLE_APPLICATION_CREDENTIALS never leaks in.
     GOOGLE_APPLICATION_CREDENTIALS: /opt/airflow/config/gcp-service-account.json
     AIRFLOW_CONN_HTTP_HDFS: "http://${HDFS_NAMENODE_HOST:-namenode}:${HDFS_WEBHDFS_PORT:-9870}"
-    AIRFLOW_CONN_DATABRICKS_DEFAULT: '{"conn_type": "databricks", "host": "${DATABRICKS_HOST:-}", "password": "${DATABRICKS_TOKEN:-}"}'
+    AIRFLOW_CONN_GOOGLE_CLOUD_DEFAULT: '{"conn_type": "google_cloud_platform", "extra": {"project": "${GCP_PROJECT_ID:-moukda-lakehouse}", "key_path": "/opt/airflow/config/gcp-service-account.json"}}'
   volumes:
     - ./airflow/dags:/opt/airflow/dags
     - ./airflow/plugins:/opt/airflow/plugins

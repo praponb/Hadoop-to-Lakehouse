@@ -84,3 +84,18 @@ Added to `SPEC.md` as implementation notes 12–16, plus an *As implemented* lin
   5. The Databricks PAT `moukda-lakehouse` (expires 2026-10-28)
   6. Local: `docker compose down -v`, image, `.venv`, `seed_data/`
   7. Cloudflare: the `lakehouse.praponb.com` redirect rule and its `AAAA lakehouse` DNS record
+
+## F. GCP-native lakehouse migration (`gcp-native-lakehouse` branch)
+
+Replaced Databricks (Unity Catalog, Auto Loader, Delta Lake, Asset Bundles, SQL Warehouse) with Dataproc Serverless (`2.3` / Spark 3.5), BigLake Iceberg REST Catalog (`moukda-lakehouse-data`), and BigQuery (`lakehouse_bronze`, `lakehouse_silver`, `lakehouse_gold`), keeping local Docker HDFS + Airflow 2.10. See `SPEC.md` implementation note 21.
+
+- [x] **F1. Provision GCP-native stack** in `moukda-lakehouse` (`asia-southeast1`): enabled `biglake.googleapis.com` and Private Google Access on `default` subnet; created `gs://moukda-lakehouse-landing` and `gs://moukda-lakehouse-data`, BigLake Iceberg catalog `moukda-lakehouse-data`, BigQuery connection `biglake_gcs` (`roles/storage.objectViewer` on `gs://moukda-lakehouse-data`), and least-privilege SA `airflow-lakehouse`. Uploaded `spark/src/` to GCS.
+- [x] **F2. Live 4-day end-to-end verification (2026-12-05).** Seeded HDFS and ran `legacy_hadoop_to_gcp_lakehouse` via `airflow dags test` for 4 batch days (`2026-10-14` through `2026-10-17`, with `EVOLVE=1` from day 2 onward adding `discount_code`). Every task across all 4 days passed on attempt 1:
+  - `2026-10-14`: Bronze 10,000, Silver 9,189, Quarantine 344, 0 duplicate keys, 78 Gold daily rows
+  - `2026-10-15`: Bronze 10,000, Silver 9,181, Quarantine 345, 0 duplicate keys, 118 Gold daily rows (Iceberg schema evolved with `discount_code`)
+  - `2026-10-16`: Bronze 10,000, Silver 9,192, Quarantine 348, 0 duplicate keys, 158 Gold daily rows
+  - `2026-10-17`: Bronze 10,000, Silver 9,190, Quarantine 347, 0 duplicate keys, 198 Gold daily rows
+  - Totals in BigQuery: 40,000 Bronze rows, 36,474 Silver orders, 1,384 quarantined rows, 198 Gold daily rows, 4,997 Gold customers.
+- [x] **F3. BigQuery convenience views.** Executed `bigquery/create_biglake_tables.sql` to create datasets `lakehouse_bronze`, `lakehouse_silver`, `lakehouse_gold` and 5 BigLake Iceberg views; verified Gold `daily_sales_summary` query across all 5 order dates (`2026-10-13` through `2026-10-17`).
+- [x] **F4. Refresh and redeploy public dashboard.** Fixed reserved-keyword alias (`AS `rows``) in `site/snapshot.py`, regenerated `site/public/data.json` from the 4-day GCP run, and deployed `lakehouse-dashboard` to `https://lakehouse.praponb.com`.
+- [x] **F5. Local teardown of Docker stack** (`make down`) while keeping GCP resources up until teardown via [`trial-end-cleanup.md`](trial-end-cleanup.md).
