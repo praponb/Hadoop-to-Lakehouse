@@ -1,23 +1,23 @@
 # Project URLs
 
-Every URL the Hadoop-to-Lakehouse project uses and what each one is for.
+Every URL the Hadoop-to-Lakehouse project uses and what each one is for. Checked on 2026-12-05 after the GCP-native teardown (see [`trial-end-cleanup.md`](trial-end-cleanup.md)).
 
 ## Public internet
 
 | URL | What it's for | Status |
 |---|---|---|
-| https://lakehouse.praponb.com | The public dashboard walking through the migration step by step using a saved snapshot (`site/public/`), served by static Cloudflare Worker `lakehouse-dashboard` (free plan). | Up (showing the 2026-12-05 4-day GCP-native snapshot from `site/snapshot.py`). |
-| https://airflow.praponb.com | External Cloudflare Access route (not configured in this repo). | Protected by Cloudflare Access; backend depends on local stack. |
-| https://github.com/praponb/Hadoop-to-Lakehouse | The public GitHub repo: code, spec, tests, work log, and cleanup file. | Up. |
+| https://lakehouse.praponb.com | The public dashboard walking through the migration step by step using a saved snapshot (`site/public/`), served by static Cloudflare Worker `lakehouse-dashboard` (free plan). | Up (showing the 2026-12-05 4-day GCP-native Dataproc Serverless / BigLake Iceberg snapshot). |
+| https://airflow.praponb.com | External Cloudflare Access route (`praponb.cloudflareaccess.com`, not configured in this repo). | Access login is up; backend is not configured in this repo (local Docker stack is stopped). |
+| https://github.com/praponb/Hadoop-to-Lakehouse | The public GitHub repo: code, spec, tests, work log, and cleanup file. | Up (`b_pbv_main` and `gcp-native-lakehouse` hold the GCP-native stack). |
 
 ## Google Cloud console (`moukda-lakehouse`, `asia-southeast1`)
 
-| URL | What it's for |
-|---|---|
-| https://console.cloud.google.com/dataproc/batches?project=moukda-lakehouse | Dataproc Serverless (Managed Service for Apache Spark) batch runs (`bronze`, `silver`, `gold`). |
-| https://console.cloud.google.com/bigquery?project=moukda-lakehouse | BigQuery Studio for `lakehouse_bronze`, `lakehouse_silver`, `lakehouse_gold`, and the `biglake_gcs` connection. |
-| https://console.cloud.google.com/storage/browser?project=moukda-lakehouse | GCS buckets `moukda-lakehouse-landing` and `moukda-lakehouse-data`. |
-| https://biglake.googleapis.com/iceberg/v1/restcatalog | Google Cloud BigLake Apache Iceberg REST Catalog endpoint used by Dataproc Serverless Spark sessions. |
+| URL | What it's for | Status |
+|---|---|---|
+| https://console.cloud.google.com/dataproc/batches?project=moukda-lakehouse | Dataproc Serverless (Managed Service for Apache Spark) batch runs (`bronze`, `silver`, `gold`). | Historical batch metadata only ($0 cost). |
+| https://console.cloud.google.com/bigquery?project=moukda-lakehouse | BigQuery Studio for `lakehouse_bronze`, `lakehouse_silver`, `lakehouse_gold`, and the `biglake_gcs` connection. | Removed on 2026-12-05. |
+| https://console.cloud.google.com/storage/browser?project=moukda-lakehouse | GCS buckets `moukda-lakehouse-landing` and `moukda-lakehouse-data`. | Removed on 2026-12-05. |
+| https://biglake.googleapis.com/iceberg/v1/restcatalog | Google Cloud BigLake Apache Iceberg REST Catalog endpoint (`moukda-lakehouse-data`). | Catalog removed on 2026-12-05. |
 
 ## Local only
 

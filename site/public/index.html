@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Hadoop to Lakehouse</title>
-<meta name="description" content="How a day of legacy ERP orders moves from Hadoop HDFS through Airflow and GCS into a Databricks lakehouse, with the numbers from each step.">
+<meta name="description" content="How a day of legacy ERP orders moves from Hadoop HDFS through Airflow and GCS into a GCP-native Apache Iceberg lakehouse (Dataproc Serverless, BigLake, and BigQuery), with the numbers from each step.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400&family=IBM+Plex+Sans:wght@400;500;600&family=Source+Serif+4:opsz,wght@8..60,400;8..60,600&display=swap">
@@ -132,7 +132,7 @@ td.file { font-family: var(--font-mono); font-size: .78rem; }
       <li class="card">
         <span class="eyebrow">Step 3</span>
         <span class="h3">Bronze</span>
-        <span class="tech">Databricks Auto Loader</span>
+        <span class="tech">Dataproc Serverless · Iceberg</span>
         <span class="big" data-v="bronze_rows">—</span>
         <span class="sub">raw rows; new source columns are added automatically</span>
       </li>
@@ -146,7 +146,7 @@ td.file { font-family: var(--font-mono); font-size: .78rem; }
       <li class="card">
         <span class="eyebrow">Step 5</span>
         <span class="h3">Gold</span>
-        <span class="tech">Delta tables BigQuery can read</span>
+        <span class="tech">BigLake Iceberg tables in BigQuery</span>
         <span class="big" data-v="gold_daily_rows">—</span>
         <span class="sub">day × SKU rows; <span data-v="gold_customers">—</span> customers</span>
       </li>
@@ -163,7 +163,7 @@ td.file { font-family: var(--font-mono); font-size: .78rem; }
       </div>
       <div class="card">
         <h3 class="h3">Run time per batch day, in minutes</h3>
-        <p class="note">The HDFS check and copy take seconds. Nearly all the time is the three Databricks steps on serverless compute.</p>
+        <p class="note">The HDFS check and copy take seconds. Nearly all the time is the three Dataproc Serverless Spark steps.</p>
         <div class="chart" id="runtime-chart"></div>
       </div>
     </div>
